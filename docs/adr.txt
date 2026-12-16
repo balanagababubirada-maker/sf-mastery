@@ -1,0 +1,39 @@
+
+# ADR-001: Nightly health-score recalculation for 500,000 Accounts
+
+Status: Accepted · Date: 16 Dec 2026
+
+## Context
+- Every night we recalculate a health score for 500,000 Accounts from Salesforce data (Opportunities, Cases, Invoices).
+- Deadline: scores must be ready by 7 AM.
+- 4 nightly Batch jobs are already running; the org allows only 5 active Batch jobs at once, and extra jobs wait in the Flex Queue.
+- The team knows Batch Apex well but has never used Apex Cursors.
+
+## Options considered
+- Schedule-Triggered Flow: rejected. One interview per record, max 250,000 interviews per 24 hours (or 200 × licences); 500,000 records is over the limit.
+- Sync Apex: rejected. One transaction can change at most 10,000 records.
+- Batch Apex: rejected. The 5th slot is free today, but any extra Batch (a data load, a retry job) would make ours wait in the Flex Queue and miss 7 AM.
+- Outside Salesforce (data warehouse): rejected. All the data is already in Salesforce, so a warehouse adds cost, security work and moving parts with no gain.
+- Apex Cursor + chained Queueable: accepted.
+
+## Decision
+Use an Apex Cursor + chained Queueable, 2,000 rows per run (about 250 runs), with a Transaction Finalizer that logs failures and restarts the chain from the saved position.
+The deciding constraint: the job must not depend on free Batch slots or the Flex Queue to meet the 7 AM deadline.
+
+## Consequences
+What we give up:
+- Team experience: nobody has used Cursors yet, so expect slower reviews and a higher bug risk at first.
+- Code we'd get free with Batch: we write position tracking, the Finalizer, retry limits and a progress record ourselves.
+- A simple view: 250 separate jobs instead of one Batch job in Apex Jobs.
+
+Main risks:
+- The chain stops after retries run out on a bad chunk.
+- The chain runs too slowly (async throttling on a busy night) and isn't finished by 7 AM.
+
+How we'll see it fail:
+- A progress record (rows done / total, status) is updated by each run.
+- A scheduled job at 6 AM checks it; if the status isn't Complete, it alerts the support team.
+
+What would change this decision:
+- If nightly Batch load drops (e.g. 2 jobs), Batch becomes the simpler choice.
+- If SAP or warehouse data becomes part of the score, move the calculation outside Salesforce.
